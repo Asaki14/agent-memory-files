@@ -17,8 +17,8 @@ function logPath(): string {
 
 /** Run extraction in a detached worker; shutdown hooks have a 2s deadline and extraction must outlive the host. */
 function dispatchWorker(cwd: string, payload: WorkerPayload): void {
-	dispatch(cwd, payload, logPath(), ["--mode", "rpc", "--no-session", "--no-tools", "--no-extensions",
-		"--no-context-files", "--no-skills", "--no-title", "--cwd", cwd, "-e", workerPath]);
+	dispatch(cwd, payload, logPath(), ["--mode", "rpc", "--no-session", "--no-lsp", "--no-context-files",
+		"--no-skills", "--no-title", "--cwd", cwd, "--trusted-extension", workerPath]);
 }
 
 export default function memoryGuidance(pi: ExtensionAPI): void {

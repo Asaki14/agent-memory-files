@@ -1,30 +1,52 @@
 import { completeSimple } from "@oh-my-pi/pi-ai";
-import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
-import { concreteThinkingLevel, shouldDisableReasoning, toReasoningEffort } from "@oh-my-pi/pi-tui/thinking";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { Settings, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
-import { resolveRoleChain } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { appendMemories, entriesOf, limitsOf, readMemory } from "./memory-file";
 import { guidanceInput, GUIDANCE_PROMPT, parseGuidance } from "./guidance";
 import { enqueue, MAX_ATTEMPTS, release, type WorkerPayload } from "./queue";
 
+const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+function memoryFallbacks(settings: Record<string, unknown>): string[] | undefined {
+	const retry = settings.retry as { fallbackChains?: { memory?: unknown } } | undefined;
+	const chain = retry?.fallbackChains?.memory;
+	return Array.isArray(chain) ? chain.filter((selector): selector is string => typeof selector === "string") : undefined;
+}
+
 export async function completeMemory(ctx: ExtensionContext, systemPrompt: string, input: string): Promise<string> {
 	const settings = Settings.instance;
 	const sessionId = ctx.sessionManager.getSessionId();
-	const candidates = resolveRoleChain("memory", settings, roleCandidatePool("memory", settings, ctx.modelRegistry));
+	const fallbacks = memoryFallbacks(settings.getProjectSettings()) ?? memoryFallbacks(settings.getGlobalSettings()) ?? ["@smol"];
+	const attempted = new Set<string>();
 	const failures: string[] = [];
-	for (const { model, thinkingLevel } of candidates) {
+	for (const selector of ["@memory", ...fallbacks]) {
+		const model = ctx.models.resolve(selector);
+		if (!model) continue;
 		if (model.api === "local-inference" || model.provider === "ollama" || model.provider === "lmstudio") continue;
+		const route = `${model.provider}/${model.id}:${model.baseUrl}`;
+		if (attempted.has(route)) continue;
+		attempted.add(route);
 		try {
 			if (!await ctx.modelRegistry.getApiKey(model, sessionId)) continue;
-			const level = concreteThinkingLevel(thinkingLevel);
+			const configured = selector.startsWith("@") ? settings.getModelRole(selector.slice(1)) ?? selector : selector;
+			const level = configured.split(":").at(-1);
+			let index = REASONING_EFFORTS.findIndex(effort => effort === level);
+			const supported = model.thinking?.efforts;
+			let reasoning = model.reasoning && index >= 0 ? supported?.[0] : undefined;
+			if (supported) {
+				for (; index >= 0 && model.reasoning; index--) {
+					if (supported.includes(REASONING_EFFORTS[index])) {
+						reasoning = REASONING_EFFORTS[index];
+						break;
+					}
+				}
+			}
 			const response = await completeSimple(model, {
 				systemPrompt: [systemPrompt], messages: [{ role: "user", content: input, timestamp: Date.now() }],
 			}, {
 				apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId,
-				reasoning: clampThinkingLevelForModel(model, toReasoningEffort(level)),
-				disableReasoning: shouldDisableReasoning(level) ? true : undefined,
+				reasoning,
+				disableReasoning: level === "off" ? true : undefined,
 			});
 			if (response.stopReason !== "stop") {
 				throw new Error(`${response.stopReason}${response.errorMessage ? `: ${response.errorMessage}` : ""}`);

@@ -91,14 +91,18 @@ test("Memory completion walks the configured models and only fails after exhaust
 			if (scenario === "all") throw new Error("backup unavailable");
 			return { stopReason: "stop", content: [{ type: "text", text: '{"memories":[]}' }] };
 		} }));
-		mock.module("@oh-my-pi/pi-catalog/model-thinking", () => ({ clampThinkingLevelForModel: (_model, level) => level }));
-		mock.module("@oh-my-pi/pi-tui/thinking", () => ({ concreteThinkingLevel: () => "off", shouldDisableReasoning: () => true, toReasoningEffort: () => undefined }));
-		mock.module("@oh-my-pi/pi-coding-agent", () => ({ Settings: { instance: {} } }));
-		mock.module("@oh-my-pi/pi-coding-agent/config/model-roles", () => ({ roleCandidatePool: () => [] }));
-		mock.module("@oh-my-pi/pi-coding-agent/config/model-resolver", () => ({ resolveRoleChain: () => candidates }));
+		mock.module("@oh-my-pi/pi-coding-agent", () => ({ Settings: { instance: {
+			getProjectSettings: () => ({}),
+			getGlobalSettings: () => ({ retry: { fallbackChains: { memory: ["local", "primary", "backup"] } } }),
+			getModelRole: () => undefined
+		} } }));
 		// Static imports run before mock.module installs the isolated provider implementations.
 		const { completeMemory } = await import(${JSON.stringify(join(import.meta.dir, "../src/worker.ts"))});
-		const ctx = { sessionManager: { getSessionId: () => "session" }, modelRegistry: { getApiKey: async () => "key", resolver: () => "key" } };
+		const ctx = {
+			sessionManager: { getSessionId: () => "session" },
+			modelRegistry: { getApiKey: async () => "key", resolver: () => "key" },
+			models: { resolve: selector => candidates.find(({ model }) => model.id === (selector === "@memory" ? "primary" : selector))?.model }
+		};
 		for (scenario of ["quota", "throw", "empty"]) {
 			calls = [];
 			assert.equal(await completeMemory(ctx, "system", "input"), '{"memories":[]}');
@@ -112,7 +116,7 @@ test("Memory completion walks the configured models and only fails after exhaust
 		assert.deepEqual(calls, ["primary", "backup"]);
 		console.log("memory fallback regression passed");
 	`;
-	const result = spawnSync(process.execPath, ["-e", script], { env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8" });
+	const result = spawnSync(process.execPath, ["--no-install", "-e", script], { env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8" });
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout.trim()).toBe("memory fallback regression passed");
 });

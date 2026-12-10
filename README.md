@@ -17,15 +17,15 @@
 
 ## Features
 
-Long-term memory for coding agents, kept in two plain Markdown files: one global, one per project. Any agent can read and edit them. The [oh-my-pi (OMP)](https://github.com/can1357/oh-my-pi) extension in this repository adds the automation: loading at session start, distillation when a session ends, and the `/memories` editor and review.
+Long-term memory for coding agents, kept in plain Markdown: one global file plus memory files scoped to project directories. The [oh-my-pi (OMP)](https://github.com/can1357/oh-my-pi) extension loads them at session start, distills memories at session exit, and provides the `/memories` editor and review.
 
 | Feature | When | What it does |
 | :--- | :--- | :--- |
 | Global memory | Every session | `~/.omp/agent/AGENTS.memory.md`, with the strictest bar: only personal contracts and stable facts that hold in any conversation. Limit 20 entries, 4000 characters. |
-| Project memory | Every session in that project | `AGENTS.memory.md` in the project root (Git worktrees share the main checkout's file), for durable project decisions and constraints the repository does not record. Limit 30 entries, 6000 characters. |
-| Session distillation | A main session ends | One background call to the `memory` model extracts evidenced, durable facts and writes each to the global or project file according to its bar; a full file takes no more. Subagent sessions and sessions removed with `/delete` are skipped; failed runs retry on the next start. |
-| Agent upkeep | During a session | The agent knows both files, their bars, and limits, and adds, edits, merges, deletes, or moves memories to their own project's file with its file tools. |
-| `/memories` | You want to see or change memory | Pick global or project, then pick one memory to edit or delete. |
+| Project memory | In the owning directory and its descendants | Load existing `AGENTS.memory.md` files from the current directory up to the Git root. Limit 30 entries, 6000 characters per file. |
+| Session distillation | A main session exits or switches | Save project facts to the nearest project memory file. When no nested file exists, use the Git root. A full file does not spill into its parent. Deleted sessions are skipped; failed runs retry on the next start. |
+| Agent upkeep | During a session | Record each durable decision in the directory where it applies. Inherit broader guidance without copying it into a child file. |
+| `/memories` | You want to view or edit memory | Project Memory totals the current and inherited project files. Entries show their source directory and edits go back to that file. |
 | `/memories review` | You explicitly request cleanup | The current conversation's model trims, merges, and deletes entries, moves misplaced ones to global memory or their own project, and brings each file back within its limit. |
 
 ## Install
@@ -58,6 +58,8 @@ Each line starting with `- ` is one memory, written as `- [date] text`; headings
 
 Run `/memories`, pick global or project, then pick a memory. Edit its text and save; clear the text to delete it. Any editor works on the file too. For model-assisted cleanup, select the model you want and run `/memories review`.
 
+To give a subproject its own write target, put an empty or heading-only `AGENTS.memory.md` in its directory. Sessions there and below still see ancestor memories. Sessions elsewhere do not see that file.
+
 The interface is in English or Simplified Chinese. It follows `LC_ALL`, `LC_MESSAGES`, or `LANG`, and you can pin it in `~/.omp/agent/agent-memory-files.json`:
 
 ```json
@@ -79,7 +81,7 @@ The memory files work without OMP; only the automation above is OMP-specific. Po
 
 Memory systems that save whole conversations bring old prompts, one-off commands, and abandoned plans back as standing instructions, and you cannot easily see what was stored.
 
-This extension takes the opposite stance: remember less, and make all of it visible. Memory is two files you can open and edit; admission bars and limits keep them from growing without end.
+This extension remembers less and keeps it visible. You can open every memory file, and admission bars and limits keep each file short.
 
 ## Uninstall
 

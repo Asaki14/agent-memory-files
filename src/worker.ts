@@ -1,7 +1,7 @@
 import { completeSimple } from "@oh-my-pi/pi-ai";
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { Settings, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { appendMemories, entriesOf, limitsOf, readMemory } from "./memory-file";
+import { appendMemories, entriesOf, limitsOf, readMemory, splitDate } from "./memory-file";
 import { guidanceInput, GUIDANCE_PROMPT, parseGuidance } from "./guidance";
 import { enqueue, MAX_ATTEMPTS, release, type WorkerPayload } from "./queue";
 
@@ -71,8 +71,9 @@ export default function memoryWorker(pi: ExtensionAPI): void {
    const { job } = payload;
    const global = entriesOf(readMemory(job.global.path));
    const project = entriesOf(readMemory(job.project.path));
+   const inherited = (job.projectAncestors ?? []).flatMap(scope => entriesOf(readMemory(scope.path)));
    const input = guidanceInput(job.conversation, {
-    global, project,
+    global, project: project.concat(inherited),
     globalRoom: Math.max(0, limitsOf(job.global).entries - global.length),
     projectRoom: Math.max(0, limitsOf(job.project).entries - project.length),
    });
@@ -82,8 +83,10 @@ export default function memoryWorker(pi: ExtensionAPI): void {
     const facts = parseGuidance(await completeMemory(ctx, GUIDANCE_PROMPT, input), job.conversation, reason => rejected.push(reason));
     // /delete triggers extraction on the session switch, then removes the transcript long before the model replies.
     if (job.sessionFile === undefined || existsSync(job.sessionFile)) {
+     const inheritedText = new Set(inherited.map(entry => splitDate(entry).text));
      for (const scope of [job.global, job.project]) {
-      const contents = facts.filter(fact => (fact.scope === "global") === scope.global).map(fact => fact.content);
+      const contents = facts.filter(fact =>
+       scope.global ? fact.scope === "global" : fact.scope === "project" && !inheritedText.has(fact.content)).map(fact => fact.content);
       const full = appendMemories(scope, contents);
       stored += contents.length - full.length;
       for (const content of full) rejected.push(`${scope.global ? "Global" : "Project"} memory is full: ${content}`);

@@ -35,24 +35,25 @@ async function openMemories(ctx: ExtensionCommandContext): Promise<void> {
 	if (!ctx.hasUI) { ctx.ui.notify(t("needsUI"), "error"); return; }
 	await ctx.waitForIdle();
 	for (;;) {
-		const scopes = memoryScopes(Settings.instance.getAgentDir(), ctx.cwd);
-		const categories = scopes.map(scope => t(scope.global ? "globalLabel" : "projectLabel",
-			{ entries: usageOf(readMemory(scope.path)).entries, limit: limitsOf(scope).entries }));
-		const category = await ctx.ui.select(t("memories"), categories);
-		const scope = category === undefined ? undefined : scopes[categories.indexOf(category)];
-		if (!scope) return;
+		const [global, ...projects] = memoryScopes(Settings.instance.getAgentDir(), ctx.cwd);
+		const globalLabel = t("globalLabel", { entries: usageOf(readMemory(global.path)).entries, limit: limitsOf(global).entries });
+		const projectLabel = t("projectLabel", { entries: projects.reduce((count, scope) => count + usageOf(readMemory(scope.path)).entries, 0) });
+		const category = await ctx.ui.select(t("memories"), [globalLabel, projectLabel]);
+		if (category === undefined) return;
+		const isGlobal = category === globalLabel;
+		const scopes = isGlobal ? [global] : projects;
 		for (;;) {
-			const entries = entriesOf(readMemory(scope.path));
-			if (!entries.length) { ctx.ui.notify(t(scope.global ? "noGlobal" : "noProject"), "info"); break; }
-			// Index prefixes keep labels unique when two memories share the same text.
-			const labels = entries.map((entry, index) => {
+			const entries = scopes.flatMap(scope => entriesOf(readMemory(scope.path)).map(entry => ({ scope, entry })));
+			if (!entries.length) { ctx.ui.notify(t(isGlobal ? "noGlobal" : "noProject"), "info"); break; }
+			const labels = entries.map(({ scope, entry }, index) => {
 				const { date, text } = splitDate(entry);
-				return `${index + 1}. ${text.replace(/\s+/g, " ")}${date ? `  (${date})` : ""}`;
+				const source = isGlobal ? "" : `[${scope.projectDirectory}] `;
+				return `${index + 1}. ${source}${text.replace(/\s+/g, " ")}${date ? `  (${date})` : ""}`;
 			});
-			const selected = await ctx.ui.select(t(scope.global ? "globalMemories" : "projectMemories"), labels);
+			const selected = await ctx.ui.select(t(isGlobal ? "globalMemories" : "projectMemories"), labels);
 			if (selected === undefined) break;
-			const entry = entries[labels.indexOf(selected)];
-			if (entry !== undefined) await editEntry(scope, entry, ctx);
+			const memory = entries[labels.indexOf(selected)];
+			if (memory) await editEntry(memory.scope, memory.entry, ctx);
 		}
 	}
 }

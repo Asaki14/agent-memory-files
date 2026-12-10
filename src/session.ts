@@ -53,10 +53,10 @@ export default function memoryGuidance(pi: ExtensionAPI): void {
 		const messages = safeConversation(conversationFromMessages(branch.filter(entry => entry.type === "message").map(entry => entry.message)));
 		if (!messages.some(message => message.role === "user") || !messages.some(message => message.role === "assistant")) return;
 		try {
-			const [global, project] = memoryScopes(Settings.instance.getAgentDir(), ctx.cwd);
+			const [global, project, ...projectAncestors] = memoryScopes(Settings.instance.getAgentDir(), ctx.cwd);
 			lastHandled = key;
 			dispatchWorker(ctx.cwd, {
-				job: { global, project, cwd: ctx.cwd, sessionId, sourceEntry, sessionFile: ctx.sessionManager.getSessionFile(), conversation: messages },
+				job: { global, project, projectAncestors, cwd: ctx.cwd, sessionId, sourceEntry, sessionFile: ctx.sessionManager.getSessionFile(), conversation: messages },
 				attempts: 0, queueDir: queueDirectory(Settings.instance.getAgentDir()),
 			});
 		} catch (error) {

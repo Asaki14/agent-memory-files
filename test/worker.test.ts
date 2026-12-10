@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dispatch } from "../src/worker-process";
+import { LIMITS, MEMORY_FILE, memoryScopes } from "../src/memory-file";
 import type { WorkerPayload } from "../src/queue";
 
 const roots: string[] = [];
@@ -119,4 +120,60 @@ test("Memory completion walks the configured models and only fails after exhaust
 	const result = spawnSync(process.execPath, ["--no-install", "-e", script], { env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8" });
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout.trim()).toBe("memory fallback regression passed");
+});
+
+test("Extraction uses inherited entries as context but saves only to the demand's file", () => {
+	const payload = fixture();
+	const repo = payload.job.cwd;
+	const demand = join(repo, "demand");
+	const agent = join(repo, "test-agent");
+	mkdirSync(demand);
+	const initialized = spawnSync("git", ["init", "-q"], { cwd: repo, encoding: "utf8" });
+	expect(initialized.status, initialized.stderr).toBe(0);
+	const ancestorEntries = ["Review is mandatory before release.", ...Array.from({ length: LIMITS.project.entries - 1 }, (_, i) => `Shared rule ${i}`)];
+	const ancestorText = ancestorEntries.map(line => `- ${line}\n`).join("");
+	writeFileSync(join(repo, MEMORY_FILE), ancestorText);
+	writeFileSync(join(demand, MEMORY_FILE), "# Demand\n");
+	const [global, project, ...projectAncestors] = memoryScopes(agent, demand);
+	const evidence = "This demand always verifies export with a reviewer.";
+	payload.job = { ...payload.job, global, project, projectAncestors, cwd: demand, conversation: [
+		{ role: "user", content: `${evidence} Review is mandatory before release.` },
+		{ role: "assistant", content: "Noted." },
+	] };
+	const data = join(repo, "input.json");
+	writeFileSync(data, JSON.stringify(payload));
+	const script = `
+		import { mock } from "bun:test";
+		import assert from "node:assert/strict";
+		mock.module("@oh-my-pi/pi-ai", () => ({ completeSimple: async (_model, request) => {
+			const input = JSON.parse(request.messages[0].content);
+			assert(input.project_memories.includes("Review is mandatory before release."));
+			assert.equal(input.project_room, ${LIMITS.project.entries});
+			const memories = [${JSON.stringify(evidence)}, "Review is mandatory before release."].map(content =>
+				({ kind: "project_fact", scope: "project", from: "user", evidence: content, content }));
+			return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ memories }) }] };
+		} }));
+		mock.module("@oh-my-pi/pi-coding-agent", () => ({ Settings: { instance: {
+			getProjectSettings: () => ({}), getGlobalSettings: () => ({}), getModelRole: () => undefined
+		} } }));
+		// Load the worker only after the isolated provider mocks are registered.
+		const { default: worker } = await import(${JSON.stringify(join(import.meta.dir, "../src/worker.ts"))});
+		await worker({ on: (_event, start) => start(null, {
+			sessionManager: { getSessionId: () => "session" },
+			modelRegistry: { getApiKey: async () => "fixture", resolver: () => "fixture" },
+			models: { resolve: () => ({ provider: "fixture", id: "fixture", api: "test" }) }
+		}) });
+	`;
+	const fd = openSync(data, "r");
+	try {
+		const result = spawnSync(process.execPath, ["--no-install", "-e", script], {
+			env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe", fd],
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stderr.trim()).stored).toBe(1);
+		expect(readFileSync(join(demand, MEMORY_FILE), "utf8")).toContain(evidence);
+		expect(readFileSync(join(demand, MEMORY_FILE), "utf8")).not.toContain(ancestorEntries[0]);
+		expect(readFileSync(join(repo, MEMORY_FILE), "utf8")).toBe(ancestorText);
+		expect(existsSync(global.path)).toBe(false);
+	} finally { closeSync(fd); }
 });

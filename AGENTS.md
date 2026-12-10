@@ -4,7 +4,7 @@ This is the canonical agent guide for this repository. `CLAUDE.md` is a symlink 
 
 ## Project
 
-Long-term memory for coding agents as two Markdown files (global and per project), with an oh-my-pi (OMP) extension that loads them at session start, distills new memories when a session ends, and offers a `/memories` editor and review. OMP loads `index.ts`, declared in `package.json` under `omp.extensions`.
+Long-term memory in plain Markdown, with one global file and directory-scoped project files. The OMP extension loads visible files, saves new project memories to the nearest file when a session ends, and provides `/memories` editing and review. OMP loads `index.ts` from `omp.extensions` in `package.json`.
 
 ## Repository Map
 

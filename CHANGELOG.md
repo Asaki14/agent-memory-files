@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - GitHub Actions workflow running the test suite.
 - Chinese README, `llms.txt` for agent-driven installs, and an agent guide in `AGENTS.md`.
 - `/memories review` starts an explicit review and cleanup using the current conversation's model and tools, with argument completion.
+- Project Memory includes the current and inherited project files. Each entry shows its source directory, and automatic distillation saves project memories to the nearest file.
 - `/memories review` can move a memory to global memory or to the project it belongs to, when that project already has a memory bank.
 
 ### Changed

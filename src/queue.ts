@@ -7,6 +7,7 @@ import type { MemoryScope } from "./memory-file";
 export interface GuidanceJob {
 	/** Memory files resolved when the session ended. */
 	global: MemoryScope; project: MemoryScope; cwd: string; sessionId: string; sourceEntry: string;
+	projectAncestors?: MemoryScope[];
 	/** Transcript path; once it is gone, the user deleted the session and nothing is stored. */
 	sessionFile?: string;
 	conversation: GuidanceConversation;

@@ -3,9 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendMemories, changeEntry, entriesOf, LIMITS, MEMORY_FILE, memoryScopes, MemoryConflictError, readMemory } from "../src/memory-file";
+import { appendMemories, changeEntry, entriesOf, LIMITS, MEMORY_FILE, memoryContext, memoryScopes, MemoryConflictError, readMemory } from "../src/memory-file";
 import { reviewPrompt } from "../src/review";
-import { memoryContext } from "../src/memory-file";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
@@ -13,6 +12,11 @@ function root(): string {
 	const path = realpathSync(mkdtempSync(join(tmpdir(), "file-memory-test-")));
 	cleanups.push(() => rmSync(path, { recursive: true, force: true }));
 	return path;
+}
+
+function git(cwd: string, ...args: string[]): void {
+	const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+	if (result.status !== 0) throw new Error(result.stderr);
 }
 
 test("Appending keeps user text verbatim, dates new lines, skips duplicates, and stops at the entry limit", () => {
@@ -56,19 +60,28 @@ test("Editing one memory keeps the others, refuses a memory changed meanwhile, a
 	expect(entriesOf(readMemory(project.path))).toEqual(["[2026-01-02] Second, edited", third!]);
 });
 
-test("Git worktrees share the main checkout's project file", () => {
+test("Linked Git worktrees share matching scopes with the main checkout", () => {
 	const base = root();
 	const main = join(base, "app");
 	mkdirSync(main);
-	const git = (args: string[]) => {
-		const result = spawnSync("git", args, { cwd: main, encoding: "utf8" });
-		if (result.status !== 0) throw new Error(result.stderr);
-	};
-	git(["init", "-q", "--initial-branch=main"]);
-	git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"]);
-	git(["worktree", "add", "-q", "-b", "tree", join(base, "tree")]);
-	mkdirSync(join(base, "tree", "src"));
-	expect(memoryScopes(join(base, "agent"), join(base, "tree", "src"))[1].path).toBe(join(main, MEMORY_FILE));
+	git(main, "init", "-q", "--initial-branch=main");
+	git(main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture");
+	const tree = join(base, "tree");
+	git(main, "worktree", "add", "-q", "-b", "tree", tree);
+	const agent = join(base, "agent");
+	const primaryScope = join(main, "feature", MEMORY_FILE);
+	mkdirSync(join(main, "feature"));
+	mkdirSync(join(tree, "feature", "notes"), { recursive: true });
+	writeFileSync(primaryScope, "# Feature\n");
+	writeFileSync(join(tree, "feature", MEMORY_FILE), "# Worktree copy\n");
+	const [, scope, parent] = memoryScopes(agent, join(tree, "feature", "notes"));
+	appendMemories(scope, ["The feature uses local time."]);
+	expect(readMemory(primaryScope)).toContain("The feature uses local time.");
+	expect(readMemory(join(tree, "feature", MEMORY_FILE))).toBe("# Worktree copy\n");
+	expect(parent?.path).toBe(join(main, MEMORY_FILE));
+	mkdirSync(join(tree, "branch-only"));
+	writeFileSync(join(tree, "branch-only", MEMORY_FILE), "# Branch only\n");
+	expect(memoryScopes(agent, join(tree, "branch-only"))[1].path).toBe(join(tree, "branch-only", MEMORY_FILE));
 });
 
 test("Session context and review include both files but never credential lines or unrelated projects", () => {
@@ -90,4 +103,36 @@ test("Session context and review include both files but never credential lines o
 	expect(prompt).not.toContain("hunter2");
 	expect(prompt).not.toContain("Unrelated private constraint.");
 	expect(reviewPrompt(join(base, "empty-agent"), join(base, "empty"))).toBeUndefined();
+});
+
+test("Nested sessions inherit only their own Git ancestry and write to the nearest opted-in directory", () => {
+	const base = root();
+	const agent = join(base, "agent");
+	const repo = join(base, "repo");
+	const area = join(repo, "area");
+	const feature = join(area, "feature");
+	const sibling = join(area, "sibling");
+	const notes = join(feature, "notes");
+	mkdirSync(notes, { recursive: true });
+	mkdirSync(sibling);
+	git(repo, "init", "-q");
+	writeFileSync(join(base, MEMORY_FILE), "- Outside this repository\n");
+	writeFileSync(join(repo, MEMORY_FILE), "- Repository constraint\n");
+	writeFileSync(join(area, MEMORY_FILE), "- Area constraint\n");
+	writeFileSync(join(feature, MEMORY_FILE), "# Feature\n");
+	writeFileSync(join(sibling, MEMORY_FILE), "- Sibling constraint\n");
+	const [, target] = memoryScopes(agent, notes);
+	appendMemories(target, ["Feature constraint"]);
+	const context = memoryContext(agent, notes);
+	for (const expected of ["Repository constraint", "Area constraint", "Feature constraint"]) {
+		expect(context).toContain(expected);
+		expect(reviewPrompt(agent, notes)).toContain(expected);
+	}
+	expect(context).not.toContain("Sibling constraint");
+	expect(context).not.toContain("Outside this repository");
+	expect(memoryContext(agent, repo)).not.toContain("Feature constraint");
+	expect(memoryContext(agent, sibling)).not.toContain("Feature constraint");
+	expect(readMemory(join(feature, MEMORY_FILE))).toContain("Feature constraint");
+	expect(readMemory(join(area, MEMORY_FILE))).toBe("- Area constraint\n");
+	expect(readMemory(join(repo, MEMORY_FILE))).toBe("- Repository constraint\n");
 });

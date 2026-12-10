@@ -1,30 +1,38 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { hasSecret } from "./policy";
 
-/** Name of the memory file in the agent directory (global) and in each project root (project). */
+/** Global memory and explicitly opted-in directories use the same filename. */
 export const MEMORY_FILE = "AGENTS.memory.md";
 /** Global memory is injected into every conversation, so it gets the tighter budget. */
 export const LIMITS = { global: { entries: 20, chars: 4000 }, project: { entries: 30, chars: 6000 } } as const;
 
-export interface MemoryScope { global: boolean; root: string; path: string }
+export interface MemoryScope { global: boolean; root: string; path: string; projectDirectory?: string }
 export interface Usage { entries: number; chars: number }
 
-/** A Git checkout and its worktrees share the main checkout's root; outside Git the directory itself is the project. */
-export function projectRoot(cwd: string): string {
+/** The first project file is writable by distillation; farther files are inherited. */
+export function memoryScopes(agentDir: string, cwd: string): [MemoryScope, MemoryScope, ...MemoryScope[]] {
 	const path = existsSync(cwd) ? realpathSync(cwd) : resolve(cwd);
 	const git = spawnSync("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { encoding: "utf8" });
-	if (git.status !== 0) return path;
-	const [common, top] = git.stdout.trim().split("\n");
-	if (!common || !top) return path;
-	return realpathSync(basename(common) === ".git" ? dirname(common) : top);
-}
-
-export function memoryScopes(agentDir: string, cwd: string): [MemoryScope, MemoryScope] {
-	const root = projectRoot(cwd);
-	return [{ global: true, root: agentDir, path: join(agentDir, MEMORY_FILE) },
-		{ global: false, root, path: join(root, MEMORY_FILE) }];
+	const [common, top] = git.status === 0 ? git.stdout.trim().split("\n") : [];
+	const checkout = top ? realpathSync(top) : path;
+	const primary = common && basename(common) === ".git" ? realpathSync(dirname(common)) : checkout;
+	const projects: MemoryScope[] = [];
+	const directory = relative(checkout, path);
+	if (!isAbsolute(directory) && directory !== ".." && !directory.startsWith(`..${sep}`)) {
+		for (let suffix = directory; suffix && suffix !== "."; suffix = dirname(suffix)) {
+			const shared = join(primary, suffix);
+			const current = join(checkout, suffix);
+			const root = statSync(join(shared, MEMORY_FILE), { throwIfNoEntry: false })?.isFile() ? shared
+				: shared !== current && statSync(join(current, MEMORY_FILE), { throwIfNoEntry: false })?.isFile() ? current : undefined;
+			if (root) projects.push({ global: false, root, path: join(root, MEMORY_FILE), projectDirectory: suffix });
+		}
+	}
+	const repo = { global: false, root: primary, path: join(primary, MEMORY_FILE), projectDirectory: "." };
+	const global = { global: true, root: agentDir, path: join(agentDir, MEMORY_FILE) };
+	const [current, ...inherited] = projects;
+	return current ? [global, current, ...inherited, repo] : [global, repo];
 }
 
 export function limitsOf(scope: MemoryScope) {
@@ -130,12 +138,12 @@ export function appendMemories(scope: MemoryScope, contents: string[], date = ne
 		return rejected;
 	});
 }
-/** Both memory files plus the rules for changing them, read once per session so edits apply from the next one. */
+/** All visible memory files plus their placement rules, read once per session. */
 export function memoryContext(agentDir: string, cwd: string): string {
-	const [global, project] = memoryScopes(agentDir, cwd);
+	const [global, project, ...ancestors] = memoryScopes(agentDir, cwd);
 	const describe = (scope: MemoryScope, bar: string) => {
 		const limit = limitsOf(scope);
-		return `- ${scope.global ? "Global" : "Project"}: ${scope.path} (limit ${limit.entries} entries, ${limit.chars} characters). ${bar}`;
+		return `- ${scope.global ? "Global" : scope === project ? "Current project" : "Inherited project"}: ${scope.path} (limit ${limit.entries} entries, ${limit.chars} characters). ${bar}`;
 	};
 	const block = (tag: string, scope: MemoryScope) => {
 		// Credential-bearing lines stay on disk but never reach the model.
@@ -143,11 +151,13 @@ export function memoryContext(agentDir: string, cwd: string): string {
 		return text ? [`<${tag} path="${scope.path}">`, text, `</${tag}>`] : [];
 	};
 	return [
-		"Long-term memory lives in two Markdown files that are loaded in full at session start; changes apply from the next session.",
+		"Long-term memory lives in Markdown files loaded at session start; changes apply from the next session.",
 		describe(global, "Strictest bar: only standing user-wide contracts or stable personal facts that stay correct in any conversation. Project, app, repository, and workflow rules never go here."),
-		describe(project, "Strict bar: only durable decisions, constraints, or preferences for this project that later sessions need and cannot read from the repository, its docs, configuration, or Git history."),
-		"Each memory is one \"- [YYYY-MM-DD] text\" line. Use your file tools to add, edit, merge, or delete memories when the user asks or the conversation clearly settles a durable fact. Save only user-evidenced, action-changing facts; never work reports, plans, trials, configuration snapshots, or secrets. Keep each file within its limit: before adding to a full file, merge or drop weaker entries. A memory that belongs to another project goes into that project's root AGENTS.memory.md (the main checkout for Git worktrees). Routine facts are extracted automatically when the session ends; do not save them yourself.",
+		describe(project, "Automatic project memories are written only here. Keep only durable decisions, constraints, or preferences within this file's directory scope that later sessions need and cannot read from project sources."),
+		...ancestors.map(scope => describe(scope, "Shared by descendants. Inherit these memories; do not copy them into the current file. Update this scope only for lessons verified to apply there.")),
+		"Each memory is one \"- [YYYY-MM-DD] text\" line. Use your file tools to add, edit, merge, or delete memories when the user asks or the conversation clearly settles a durable fact. Save only user-evidenced, action-changing facts; never work reports, plans, trials, configuration snapshots, or secrets. Keep each file within its limit: before adding to a full file, merge or drop weaker entries. Place project memories in the owning directory's file; do not write into another scope just because the current file is full.",
 		...block("global_memory", global),
+		...ancestors.toReversed().flatMap(scope => block("project_memory", scope)),
 		...block("project_memory", project),
 	].join("\n");
 }

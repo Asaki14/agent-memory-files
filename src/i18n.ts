@@ -42,7 +42,7 @@ const zhCN: Record<Key, string> = {
 	noGlobal: "暂无全局记忆。",
 	noProject: "当前项目暂无记忆。",
 	commandDescription: "逐条查看和编辑记忆；/memories review 使用当前模型审查整理",
-	status: "记忆{count}条",
+	status: "{count} memos",
 	extractionFailed: "自动记忆提炼失败：{error}",
 	reviewDescription: "使用当前模型审查整理全局和当前项目记忆",
 	commandUsage: "用法：/memories 或 /memories review",

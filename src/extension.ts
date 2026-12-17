@@ -6,7 +6,8 @@ import { reviewPrompt } from "./review";
 function refreshStatus(ctx: ExtensionContext): void {
 	const count = memoryScopes(Settings.instance.getAgentDir(), ctx.cwd)
 		.reduce((sum, scope) => sum + usageOf(readMemory(scope.path)).entries, 0);
-	ctx.ui.setStatus("global-memory", t("status", { count }));
+	const label = t("status", { count });
+	ctx.ui.setStatus("global-memory", process.env.TERM_PROGRAM === "tern" ? `󰺿 ${label}` : label);
 }
 
 /** Edit one memory; clearing the text deletes it after confirmation. */
